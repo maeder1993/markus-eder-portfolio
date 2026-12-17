@@ -1,7 +1,7 @@
 'use strict';
 // Shared controls for the decorative artwork, project cards and navigation.
 const body = document.body;
-const projects = [...document.querySelectorAll('.project')];
+const projects = [...document.querySelectorAll('.project-art')];
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let pendingFrame = 0;
 const clamp = (value, minimum, maximum) => Math.min(maximum, Math.max(minimum, value));
@@ -38,27 +38,41 @@ document.addEventListener('visibilitychange', applyMotionPreference);
 window.addEventListener('scroll', scheduleRender, {passive: true});
 window.addEventListener('resize', scheduleRender, {passive: true});
 
-const sectionLinks = new Map([...document.querySelectorAll('.nav-links a[href^="#"]')]
-  .map(link => [link.getAttribute('href').slice(1), link]));
-if ('IntersectionObserver' in window) {
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      for (const link of sectionLinks.values()) link.removeAttribute('aria-current');
-      sectionLinks.get(entry.target.id)?.setAttribute('aria-current', 'location');
-    }
-  }, {rootMargin: '-18% 0px -64% 0px', threshold: 0});
-  for (const id of sectionLinks.keys()) {
-    const element = document.getElementById(id);
-    if (element) observer.observe(element);
+// Use one current link, including nested destinations such as the two publications.
+const navEntries = [...document.querySelectorAll('.nav-links a[href^="#"]')].map(link => ({
+  link,
+  target: document.getElementById(link.hash.slice(1))
+}));
+let navFrame = 0;
+function markSection() {
+  navFrame = 0;
+  const line = Math.max(document.querySelector('header').offsetHeight + 32, innerHeight * .26);
+  const atBottom = Math.ceil(scrollY + innerHeight) >= document.documentElement.scrollHeight - 2;
+  let active;
+  for (const {link, target} of navEntries) {
+    if (!link.getClientRects().length) continue;
+    const rect = target.getBoundingClientRect();
+    if (rect.top <= line && rect.bottom > line) active = link;
+    if (atBottom && target.id === 'contact' && rect.top < innerHeight) active = link;
+  }
+  for (const {link} of navEntries) {
+    if (link === active) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
   }
 }
+function scheduleNav() {
+  if (!navFrame) navFrame = requestAnimationFrame(markSection);
+}
+window.addEventListener('scroll', scheduleNav, {passive: true});
+window.addEventListener('resize', scheduleNav, {passive: true});
+document.addEventListener('toggle', scheduleNav, true);
+scheduleNav();
 applyMotionPreference();
 
 // Original interactive fibre artwork; no autonomous animation or scientific simulation.
 (() => {
   const canvas = document.querySelector('.fibre-field');
-  const context = canvas.getContext('2d');
+  const context = canvas?.getContext('2d');
   const menuButton = document.querySelector('.menu-toggle');
   const menu = document.querySelector('#main-navigation');
   let frame = 0;
@@ -71,25 +85,47 @@ applyMotionPreference();
   let follower = {x: 0, y: 0};
   let pointerInside = false;
 
+  const compact = window.matchMedia('(max-width: 930px)');
+  const menuIsOpen = () => menuButton.getAttribute('aria-expanded') === 'true';
   body.classList.add('nav-enhanced');
-  menuButton.hidden = false;
-  menu.hidden = true;
+
   function closeMenu(returnFocus = false) {
-    menu.hidden = true;
+    menu.hidden = compact.matches;
     menuButton.setAttribute('aria-expanded', 'false');
-    if (returnFocus) menuButton.focus();
+    if (returnFocus && compact.matches) menuButton.focus();
   }
+
+  function syncMenu() {
+    const focusInMenu = menu.contains(document.activeElement);
+    const focusOnToggle = document.activeElement === menuButton;
+    menuButton.hidden = !compact.matches;
+    closeMenu(focusInMenu);
+    if (!compact.matches && focusOnToggle) menu.querySelector('a').focus();
+  }
+
+  syncMenu();
+  compact.addEventListener('change', syncMenu);
   menuButton.addEventListener('click', () => {
-    const opening = menu.hidden;
-    menu.hidden = !opening;
-    menuButton.setAttribute('aria-expanded', String(opening));
-    if (opening) menu.querySelector('a').focus();
+    if (menuIsOpen()) {
+      closeMenu(true);
+    } else {
+      menu.hidden = false;
+      menuButton.setAttribute('aria-expanded', 'true');
+      menu.querySelector('a').focus();
+      scheduleNav();
+    }
   });
-  menu.addEventListener('click', event => { if (event.target.closest('a')) closeMenu(); });
-  document.addEventListener('keydown', event => { if (event.key === 'Escape' && !menu.hidden) closeMenu(true); });
-  document.addEventListener('click', event => {
-    if (!menu.hidden && !menu.contains(event.target) && !menuButton.contains(event.target)) closeMenu();
+  menu.addEventListener('click', event => {
+    if (event.target.closest('a')) closeMenu();
   });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menuIsOpen()) closeMenu(true);
+  });
+  function closeOutsideMenu(event) {
+    if (menuIsOpen() && !menu.contains(event.target) && !menuButton.contains(event.target)) closeMenu();
+  }
+  document.addEventListener('click', closeOutsideMenu);
+  document.addEventListener('focusin', closeOutsideMenu);
   if (!context) return;
 
   function strokeFibre(cx, cy, scale, angle, strand, time) {
@@ -177,6 +213,8 @@ applyMotionPreference();
   function syncPreference() {
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     if (reducedMotion.matches) {
+      // Cancel an in-flight smooth scroll when the motion setting changes.
+      window.scrollTo({top: window.scrollY, behavior: 'instant'});
       phase = targetPhase = .6;
       pointer = {x: 0, y: 0};
       follower = {x: 0, y: 0};
